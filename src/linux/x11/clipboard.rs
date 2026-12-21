@@ -47,7 +47,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use gpui::{ClipboardItem, Image, ImageFormat, hash};
+use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -982,6 +982,7 @@ impl Clipboard {
         Ok(Self { inner: ctx })
     }
 
+    #[allow(unused)] // penguin: `set_item` writes text too
     pub(crate) fn set_text(
         &self,
         message: Cow<'_, str>,
@@ -1009,19 +1010,29 @@ impl Clipboard {
         }
     }
 
-    #[allow(unused)]
-    pub(crate) fn set_image(
+    /// penguin: `item` offered as its images' own formats, then as text if it has any. Upstream
+    /// wrote only text, so a copied image reached other programs as mangled text; its unused
+    /// `set_image` also labelled every image PNG.
+    pub(crate) fn set_item(
         &self,
-        image: Image,
+        item: &ClipboardItem,
         selection: ClipboardKind,
         wait: WaitConfig,
     ) -> Result<()> {
-        let format = self.image_format_atom(image.format);
-        let data = vec![ClipboardData {
-            bytes: image.bytes,
-            format: self.inner.atoms.PNG__MIME,
-        }];
-        self.inner.write(data, selection, wait)
+        let images = item.entries().iter().filter_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(ClipboardData {
+                bytes: image.bytes.clone(),
+                format: self.image_format_atom(image.format),
+            }),
+            _ => None,
+        });
+
+        let text = item.text().map(|text| ClipboardData {
+            bytes: text.into_bytes(),
+            format: self.inner.atoms.UTF8_STRING,
+        });
+
+        self.inner.write(images.chain(text).collect(), selection, wait)
     }
 
     pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {

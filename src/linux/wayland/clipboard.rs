@@ -18,6 +18,30 @@ pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
     ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
+/// penguin: the mime types `item` is offered as — its images' own, then text's if it has any.
+/// Upstream offered only text, so a copied image reached other programs as mangled text.
+pub(crate) fn offered_mime_types(item: &ClipboardItem) -> Vec<&'static str> {
+    let images = item.entries().iter().filter_map(|entry| match entry {
+        ClipboardEntry::Image(image) => Some(image.format.mime_type()),
+        _ => None,
+    });
+
+    let text = item.text().is_some().then_some(TEXT_MIME_TYPES).into_iter().flatten();
+    images.chain(text).collect()
+}
+
+/// penguin: what `item` sends for `mime_type`: an image of that type's bytes, else its text.
+fn item_bytes(item: &ClipboardItem, mime_type: &str) -> Option<Vec<u8>> {
+    let Some(format) = ImageFormat::from_mime_type(mime_type) else {
+        return item.text().map(String::into_bytes);
+    };
+
+    item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::Image(image) if image.format == format => Some(image.bytes.clone()),
+        _ => None,
+    })
+}
+
 /// Text mime types that we'll accept from other programs.
 pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
 
@@ -174,19 +198,17 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
-            self.send_bytes(fd, text.as_bytes().to_owned());
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        let contents = self.contents.as_ref();
+        if let Some(bytes) = contents.and_then(|item| item_bytes(item, &mime_type)) {
+            self.send_bytes(fd, bytes);
         }
     }
 
-    pub fn send_primary(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self
-            .primary_contents
-            .as_ref()
-            .and_then(|contents| contents.text())
-        {
-            self.send_bytes(fd, text.as_bytes().to_owned());
+    pub fn send_primary(&self, mime_type: String, fd: OwnedFd) {
+        let contents = self.primary_contents.as_ref();
+        if let Some(bytes) = contents.and_then(|item| item_bytes(item, &mime_type)) {
+            self.send_bytes(fd, bytes);
         }
     }
 
